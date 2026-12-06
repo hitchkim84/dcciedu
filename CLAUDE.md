@@ -31,7 +31,7 @@
 - 관리자 로그인 정보는 기본으로 브라우저 탭 안(sessionStorage)에만 두고, 30분 동안 조작이 없으면 자동 로그아웃한다. 슈퍼관리자가 OTP 화면에서 "이 PC 기억"을 체크하면 30일 동안 그 브라우저(localStorage)에 두어 OTP를 다시 묻지 않고, 자리 비움 로그아웃은 10시간으로 한다(2026-10 결정: OTP 입력 부담, 2026-11 4시간→10시간: 출근 때 로그인하면 퇴근 때까지 유지). 자리를 비울 때는 윈도우 잠금(Win+L)을 한다. 회사 PC에서만 체크하고, 로그아웃하거나 30일이 지나면 기억을 지우고 서버 세션도 끊는다.
 - `SUPABASE_SERVICE_ROLE_KEY`·`TURNSTILE_SECRET`은 Netlify에서 Production 배포에만 쓰이게 한다(Deploy Preview 제외). 공개 저장소라 외부인의 PR 미리보기가 비밀값을 읽을 수 있기 때문.
 - API CORS는 `https://dcciedu.co.kr`만 허용한다.
-- 매일 자동 점검(`sql/26` `daily_health_check` + `netlify/functions/daily-check.js`, 매일 오전 9시): 보안 규칙·계정(등급 없는 계정·OTP·새 계정)·자동 작업(pg_cron)·24시간 이상 행동(삭제·엑셀 대량, 신청 급증)·종료일 없는 과정을 확인해 이상이 있으면 `ALERT_PHONE`으로 문자(솔라피, 발신번호 `SOLAPI_SENDER`)를 보낸다. 문자에는 항목·건수만(개인정보 없음), 하루 한 번만, 매달 1일엔 '이상 없음'. 예약 시각(9:00~9:29)에만 동작하고 `/api/daily-check`는 막는다. SQL Editor 미리 보기: `SELECT public.daily_health_check(false);`
+- 매일 자동 점검(`sql/26` `daily_health_check` + `netlify/functions/daily-check.js`, 매일 오전 9시): 보안 규칙·계정(등급 없는 계정·OTP·새 계정)·자동 작업(pg_cron)·24시간 이상 행동(삭제·엑셀 대량, 신청 급증)·종료일 없는 과정을 확인해 이상이 있으면 `ALERT_PHONE`으로 문자(솔라피, 발신번호 `ALERT_SENDER` — `SOLAPI_SENDER`와 따로 둔다: `SOLAPI_SENDER`를 넣으면 신청 알림톡 실패 시 문자 대체 발송이 켜짐)를 보낸다. 문자에는 항목·건수만(개인정보 없음), 하루 한 번만, 매달 1일엔 '이상 없음'. 예약 시각(9:00~9:29)에만 동작하고 `/api/daily-check`는 막는다. SQL Editor 미리 보기: `SELECT public.daily_health_check(false);`
 - 개인정보 사고(유출·불법 접근 의심)는 `INCIDENT_RESPONSE.md` 순서대로 한다: 막기(1시간) → 범위 확인 → 회사 보고·신청자 통지·기관 신고(알게 된 때부터 72시간).
 
 ## 2. 홈페이지 안정성

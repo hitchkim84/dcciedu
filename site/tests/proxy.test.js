@@ -1393,9 +1393,9 @@ test('public course list: cache key uses only the type parameter (Netlify-Vary)'
 // ---- 매일 자동 점검(netlify/functions/daily-check.js) ------------------------
 // 실제 DB 점검 내용은 tests/db/run.sh(sql/26)에서 확인하고, 여기서는 문자 발송 판단만 확인한다.
 const DAILY_PATH = path.join(__dirname, '..', 'netlify', 'functions', 'daily-check.js');
-const SMS_ENV = { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service', SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', SOLAPI_SENDER: '053-222-0000', ALERT_PHONE: '010-1234-5678' };
+const SMS_ENV = { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service', SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', ALERT_SENDER: '053-222-0000', ALERT_PHONE: '010-1234-5678' };
 function loadDaily(env = SMS_ENV) {
-  for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SOLAPI_API_KEY', 'SOLAPI_API_SECRET', 'SOLAPI_SENDER', 'ALERT_PHONE']) delete process.env[k];
+  for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SOLAPI_API_KEY', 'SOLAPI_API_SECRET', 'SOLAPI_SENDER', 'ALERT_SENDER', 'ALERT_PHONE']) delete process.env[k];
   for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
   delete require.cache[require.resolve(DAILY_PATH)];
   healthCalls = [];

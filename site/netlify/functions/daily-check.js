@@ -6,7 +6,9 @@
 // - 이 함수는 주소(/api/daily-check)로도 불릴 수 있으므로, 예약 시각(한국시간 오전 9:00~9:29)에만 동작한다.
 //   그 밖의 시각에 누가 부르면 아무것도 하지 않는다(점검을 미리 실행해 그날 문자를 막거나, 문자를 많이 보내게 하는 것을 방지).
 // 필요한 Netlify 환경변수: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SOLAPI_API_KEY, SOLAPI_API_SECRET,
-//   SOLAPI_SENDER(솔라피에 등록한 발신번호), ALERT_PHONE(받을 휴대폰 번호, 여러 명이면 쉼표로 구분)
+//   ALERT_SENDER(솔라피에 등록한 발신번호), ALERT_PHONE(받을 휴대폰 번호, 여러 명이면 쉼표로 구분)
+//   발신번호는 SOLAPI_SENDER와 따로 둔다: SOLAPI_SENDER를 넣으면 신청 알림톡이 실패할 때 문자로 대신 보내는 기존 동작이 켜지기 때문.
+//   ALERT_SENDER가 없으면 SOLAPI_SENDER를 쓴다.
 const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
 
@@ -44,10 +46,10 @@ function buildText(result, now = new Date()) {
 async function sendSms(text) {
   const key = process.env.SOLAPI_API_KEY;
   const secret = process.env.SOLAPI_API_SECRET;
-  const from = digits(process.env.SOLAPI_SENDER);
+  const from = digits(process.env.ALERT_SENDER || process.env.SOLAPI_SENDER);
   const toList = String(process.env.ALERT_PHONE || '').split(',').map(digits).filter(Boolean);
   if (!key || !secret || !from || toList.length === 0) {
-    console.error('daily-check: SMS settings missing (SOLAPI_API_KEY/SECRET, SOLAPI_SENDER, ALERT_PHONE)');
+    console.error('daily-check: SMS settings missing (SOLAPI_API_KEY/SECRET, ALERT_SENDER, ALERT_PHONE)');
     return { sent: 0, failed: toList.length || 1 };
   }
   let sent = 0;
