@@ -243,6 +243,7 @@ function createClient(url, key, opts = {}) {
     }
     if (name === 'lookup_my_applications') { lastLookupClientKey = client.key; return lookupMyApplications(params); }
     if (name === 'admin_read_applications') return adminReadApplications(client, params);
+    if (name === 'daily_health_check') { healthCalls.push(client.key); return healthHook(client, params); }
     return raise('unknown rpc');
   };
   client.auth = {
@@ -285,6 +286,9 @@ let outboundBodies = [];
 // 솔라피(알림톡) 가짜 응답: solapiMode = 'ok' | 'fail'(HTTP 500) | 'throw'(연결 실패)
 let solapiMode = 'ok';
 let solapiRequests = [];
+// 매일 자동 점검(sql/26) 가짜: 테스트마다 healthHook로 결과를 정한다
+let healthCalls = [];
+let healthHook = () => ({ data: { day: '2026-12-02', first_run_today: true, problems: [] }, error: null });
 global.fetch = async (url, init = {}) => {
   outboundCalls.push(String(url));
   if (String(url).startsWith('https://api.solapi.com/')) {
@@ -1383,4 +1387,87 @@ test('public course list: cache key uses only the type parameter (Netlify-Vary)'
   assert.match(res.headers['Cache-Control'], /s-maxage=30/);
   const admin = await call(handler, { type: 'admin', token: ADMIN_TOKEN });
   assert.strictEqual(admin.headers['Cache-Control'], 'no-store');
+});
+
+
+// ---- 매일 자동 점검(netlify/functions/daily-check.js) ------------------------
+// 실제 DB 점검 내용은 tests/db/run.sh(sql/26)에서 확인하고, 여기서는 문자 발송 판단만 확인한다.
+const DAILY_PATH = path.join(__dirname, '..', 'netlify', 'functions', 'daily-check.js');
+const SMS_ENV = { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service', SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', SOLAPI_SENDER: '053-222-0000', ALERT_PHONE: '010-1234-5678' };
+function loadDaily(env = SMS_ENV) {
+  for (const k of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SOLAPI_API_KEY', 'SOLAPI_API_SECRET', 'SOLAPI_SENDER', 'ALERT_PHONE']) delete process.env[k];
+  for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
+  delete require.cache[require.resolve(DAILY_PATH)];
+  healthCalls = [];
+  return require(DAILY_PATH)._test;
+}
+const AT_9_05 = new Date('2026-12-02T00:05:00Z'); // 한국시간 12/2 09:05
+const AT_1ST = new Date('2026-12-01T00:05:00Z');  // 한국시간 12/1 09:05
+const AT_NOON = new Date('2026-12-02T03:00:00Z'); // 한국시간 12/2 12:00
+const problemsResult = (first = true) => () => ({ data: { day: '2026-12-02', first_run_today: first, problems: [
+  { item: '이상 행동', detail: '24시간 엑셀 다운로드 12회' }, { item: '자동 작업', detail: '개인정보 자동 파기(매월): 마지막 실행 failed' }] }, error: null });
+
+test('daily check sends one SMS per alert phone when problems are found (server key, no personal data)', async () => {
+  const d = loadDaily({ ...SMS_ENV, ALERT_PHONE: '010-1234-5678, 010-9999-0000' });
+  healthHook = problemsResult(true);
+  const r = await d.main(AT_9_05);
+  assert.deepStrictEqual(healthCalls, ['service']);
+  assert.strictEqual(r.problems, 2);
+  assert.strictEqual(solapiRequests.length, 2);
+  const m = solapiRequests[0].body.message;
+  assert.strictEqual(m.to, '01012345678');
+  assert.strictEqual(m.from, '0532220000');
+  assert.strictEqual(solapiRequests[1].body.message.to, '01099990000');
+  assert.match(m.text, /확인 필요 2건/);
+  assert.match(m.text, /엑셀 다운로드 12회/);
+  assert.match(m.text, /자동 파기/);
+  assert.ok(!m.kakaoOptions, '알림톡이 아니라 일반 문자');
+  assert.match(solapiRequests[0].headers.Authorization, /^HMAC-SHA256 apiKey=k, date=.+, salt=[0-9a-f]{32}, signature=[0-9a-f]{64}$/);
+});
+
+test('daily check does nothing outside the 09:00-09:29 window (cannot be triggered early or spammed by URL)', async () => {
+  const d = loadDaily();
+  healthHook = problemsResult(true);
+  const r = await d.main(AT_NOON);
+  assert.strictEqual(r.skipped, true);
+  assert.strictEqual(healthCalls.length, 0);
+  assert.strictEqual(solapiRequests.length, 0);
+  const handlerRes = await require(DAILY_PATH).handler({ httpMethod: 'GET', headers: {} });
+  assert.strictEqual(handlerRes.statusCode, 200);
+  assert.doesNotMatch(handlerRes.body, /엑셀|자동/); // 점검 결과를 응답으로 돌려주지 않음
+});
+
+test('daily check sends nothing on a second run the same day, and nothing when all is well (except the 1st)', async () => {
+  const d = loadDaily();
+  healthHook = problemsResult(false);
+  await d.main(AT_9_05);
+  assert.strictEqual(solapiRequests.length, 0);
+  healthHook = () => ({ data: { day: '2026-12-02', first_run_today: true, problems: [] }, error: null });
+  await d.main(AT_9_05);
+  assert.strictEqual(solapiRequests.length, 0);
+  await d.main(AT_1ST);
+  assert.strictEqual(solapiRequests.length, 1);
+  assert.match(solapiRequests[0].body.message.text, /이상 없음/);
+});
+
+test('daily check reports its own failure once, without leaking DB error text', async () => {
+  const d = loadDaily();
+  d.resetErrorFlag();
+  healthHook = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.daily_health_check' } });
+  await d.main(AT_9_05);
+  assert.strictEqual(solapiRequests.length, 1);
+  assert.match(solapiRequests[0].body.message.text, /점검 실행 실패/);
+  assert.match(solapiRequests[0].body.message.text, /PGRST202/);
+  assert.doesNotMatch(solapiRequests[0].body.message.text, /Could not find/);
+  await d.main(AT_9_05);
+  assert.strictEqual(solapiRequests.length, 1, '실패 문자는 반복해서 보내지 않음');
+});
+
+test('daily check without SMS settings does not throw and sends nothing; long reports are cut', async () => {
+  const d = loadDaily({ ...SMS_ENV, ALERT_PHONE: undefined });
+  healthHook = problemsResult(true);
+  await d.main(AT_9_05);
+  assert.strictEqual(solapiRequests.length, 0);
+  const many = { first_run_today: true, problems: Array.from({ length: 60 }, (_, i) => ({ item: '보안 규칙', detail: `항목 ${i} 설명이 아주 길게 들어간 경우` })) };
+  assert.ok(d.buildText(many, AT_9_05).length <= 900);
 });
