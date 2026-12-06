@@ -8,7 +8,7 @@ GRANT USAGE ON SCHEMA auth, public TO anon, authenticated, service_role;
 CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS
   $$ SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
 GRANT EXECUTE ON FUNCTION auth.jwt() TO anon, authenticated, service_role;
-CREATE TABLE auth.users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, raw_app_meta_data jsonb);
+CREATE TABLE auth.users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, raw_app_meta_data jsonb, created_at timestamptz DEFAULT now() - interval '30 days');
 INSERT INTO auth.users (email, raw_app_meta_data) VALUES ('관리자이메일@example.com', '{"role":"admin"}');
 -- OTP(인증 앱) 등록 정보 흉내(운영 Supabase의 auth.mfa_factors와 같은 칸만)
 CREATE TABLE auth.mfa_factors (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, factor_type text, status text);

@@ -104,6 +104,8 @@ run_sql sql/24_audited_admin_read.sql
 run_sql sql/24_audited_admin_read.sql
 run_sql sql/25_restrict_direct_read.sql
 run_sql sql/25_restrict_direct_read.sql
+run_sql sql/26_daily_health_check.sql
+run_sql sql/26_daily_health_check.sql
 
 echo "[적용 후] check_security.sql 판정 (종료일 미입력만 남아야 함)"
 check_report
@@ -134,6 +136,41 @@ done
 check_report
 after_guard=$(grep '확인 필요' "$TMP/check.txt" | grep -vc '종료일 미입력' || true)
 [ "$guard_ok" = "1" ] && [ "$after_guard" = "0" ] && pass "옛 SQL 11개 모두 첫 줄에서 멈춤, 실행 후에도 check_security 정상" || bad "옛 SQL 재실행 후 확인 필요 $after_guard 건"
+
+echo "[매일 자동 점검] daily_health_check(sql/26)가 정상일 때 조용하고, 이상은 잡는지"
+# 서버 키(service_role)로 부른 결과에서 이상 항목 설명만 한 줄씩 뽑는다
+hc() { "${PSQL[@]}" -At -c "SET ROLE service_role" -c "SELECT p ->> 'detail' FROM jsonb_array_elements(public.daily_health_check(false) -> 'problems') p"; }
+# 자동 작업이 방금 성공한 것으로 기록(운영 DB처럼)
+"${PSQL[@]}" -o /dev/null -c "INSERT INTO cron.job_run_details (jobid, status, return_message, start_time) SELECT jobid, 'succeeded', '1 row', now() - interval '1 hour' FROM cron.job"
+# 앞선 시험이 남긴 접속 기록(등급 없는 시험용 줄 포함)은 지우고 시작한다(임시 DB)
+"${PSQL[@]}" -o /dev/null -c "DELETE FROM public.admin_access_log"
+base=$(hc)
+echo "$base" | sed '/^$/d;s/^/  지금 상태: /'
+if [ -z "$(echo "$base" | grep -v '종료일 없는 과정' | sed '/^$/d')" ]; then pass "정상 상태에서는 종료일 미입력 외에 이상 없음"; else bad "정상 상태인데 이상 항목이 나옴"; fi
+for r in anon authenticated; do
+  out=$("${PSQL[@]}" -At -c "SET ROLE $r" -c "SELECT public.daily_health_check(false)" 2>&1 || true)
+  echo "$out" | grep -q 'permission denied' && pass "$r 은(는) 점검 함수를 실행할 수 없음" || bad "$r 이(가) 점검 함수를 실행함: $out"
+done
+first=$("${PSQL[@]}" -At -c "SET ROLE service_role" -c "SELECT public.daily_health_check() ->> 'first_run_today'" -c "SELECT public.daily_health_check() ->> 'first_run_today'" | tr '\n' ' ')
+[ "$first" = "true false " ] && pass "같은 날 두 번째 실행은 first_run_today=false(문자 하루 한 번)" || bad "first_run_today: $first"
+# 이상 상황을 하나씩 만들고(되돌림 처리) 잡히는지 본다
+expect() { local label=$1 setup=$2 pattern=$3 out
+  out=$("${PSQL[@]}" -At -c "BEGIN" -c "$setup" -c "SET LOCAL ROLE service_role" \
+        -c "SELECT p ->> 'detail' FROM jsonb_array_elements(public.daily_health_check(false) -> 'problems') p" -c "ROLLBACK" 2>&1)
+  echo "$out" | grep -q -- "$pattern" && pass "$label" || { bad "$label"; echo "$out" | sed 's/^/    /'; }
+}
+expect "신청 대량 삭제(24시간 12건)를 잡음" "INSERT INTO public.admin_access_log (user_role, action, detail) VALUES ('admin', 'delete_applications', '요청 12건, 삭제 12건')" '신청 삭제 12건'
+expect "엑셀 대량 다운로드(24시간 10회)를 잡음" "INSERT INTO public.admin_access_log (user_role, action, detail) SELECT 'staff', 'download_csv', '조회 3건' FROM generate_series(1, 10)" '엑셀 다운로드 10회'
+expect "새로 생긴 로그인 계정을 잡음" "INSERT INTO auth.users (email, raw_app_meta_data, created_at) VALUES ('new@staff.dcciedu.co.kr', '{\"role\":\"staff\"}', now())" '새 로그인 계정 1개'
+expect "OTP 없는 슈퍼관리자를 잡음" "DELETE FROM auth.mfa_factors" 'OTP 없는 슈퍼관리자 1명'
+expect "자동 파기 실패를 잡음" "INSERT INTO cron.job_run_details SELECT jobid, 'failed', 'error', now() FROM cron.job WHERE jobname = 'purge-old-applications'" '개인정보 자동 파기(매월): 마지막 실행 failed'
+expect "자동 정리가 오래 안 돈 것을 잡음" "DELETE FROM cron.job_run_details WHERE jobid = (SELECT jobid FROM cron.job WHERE jobname = 'purge-lookup-log')" '제때 성공한 기록 없음'
+expect "RLS가 꺼진 표를 잡음" "ALTER TABLE public.lookup_log DISABLE ROW LEVEL SECURITY" 'RLS 꺼진 표 1개'
+expect "접속 기록 표가 홈페이지 키에 열린 것을 잡음" "GRANT SELECT ON public.admin_access_log TO anon" '열리면 안 되는 표 권한'
+expect "개인정보 칸 직접 읽기 권한이 다시 열린 것을 잡음" "GRANT SELECT ON public.education_apply TO authenticated" '직접 읽히는 개인정보 칸 7개'
+expect "가짜 신청 급증(24시간 50건)을 잡음" "INSERT INTO public.education_apply (course_id, req_id, company, biz_no, name, phone, email, agree_privacy) SELECT '11111111-1111-1111-1111-111111111111', 'hc-' || g, '회사', '123-45-67890', '이름', '010-0000-0000', 'x@example.com', true FROM generate_series(1, 50) g" '24시간 신청 [0-9]\+건'
+leak=$("${PSQL[@]}" -At -c "SET ROLE service_role" -c "SELECT public.daily_health_check(false)::text")
+echo "$leak" | grep -Eq '@|010-|홍길동' && bad "점검 결과에 개인정보가 들어 있음" || pass "점검 결과에 이메일·전화번호·이름 없음"
 
 echo "[계정 점검] 등급 없는 계정(외부 가입)·OTP 없는 슈퍼관리자를 check_security가 잡는지"
 "${PSQL[@]}" -o /dev/null -c "INSERT INTO auth.users (email) VALUES ('stranger@example.com'); INSERT INTO auth.users (email, raw_app_meta_data) VALUES ('nootp@example.com', '{\"role\":\"admin\"}')"

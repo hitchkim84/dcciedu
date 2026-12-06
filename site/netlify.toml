@@ -2,6 +2,17 @@
   publish = "public"
   functions = "netlify/functions"
 
+# 매일 자동 점검(sql/26 + netlify/functions/daily-check.js): 매일 00:00 UTC = 한국시간 오전 9시
+[functions."daily-check"]
+  schedule = "0 0 * * *"
+
+# 예약 점검 함수는 홈페이지 주소(/api/...)로 부르지 못하게 막는다(함수 안에서도 예약 시각에만 동작)
+[[redirects]]
+  from = "/api/daily-check"
+  to = "/404.html"
+  status = 404
+  force = true
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
